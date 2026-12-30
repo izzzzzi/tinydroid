@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 
 const EAGAIN: i32 = 11;
 const EINPROGRESS: i32 = 115;
+const HEADER: usize = 8192;
 #[derive(PartialEq, Clone, Copy, Debug)]
 enum St { New, Connecting, Asking(usize), Open, Dead(i32) }
 struct S { fd: Sock, udp: bool, st: St, to: At, req: Vec<u8>, ans: Vec<u8>, /* datagrams: its address within the device, may others have it too, and what came from there */ at: Option<At>, share: bool, mail: VecDeque<(At, Vec<u8>)>, /* and the socket of the computer is connected, too */ out: bool }
@@ -199,6 +200,23 @@ impl S {
     /// Datagrams may come to the socket of the computer from anybody again. (One that was never connected must not be asked for that:
     /// Windows calls it an error, and says from then on that the socket is broken.)
     fn part(&mut self) { if std::mem::take(&mut self.out) { let _ = sock::part(self.fd); } }
+    /// The first bytes of the app can be in the same packet as the empty line at the end of the proxy's answer.
+    fn answer(&mut self) -> Result<usize, i32> {
+        let mut b = [0; 3 + 1024];
+        let take = if self.udp { 1 } else {
+            // The empty line can begin in the preceding piece.
+            let n = self.ans.len();
+            let old = n.min(3);
+            b[..old].copy_from_slice(&self.ans[n - old..]);
+            let end = old + 1024.min(HEADER + 1 - n);
+            let (k, _) = sock::recv(self.fd, &mut b[old..end], true)?;
+            if k == 0 { return Ok(0); }
+            b[..old + k].windows(4).position(|w| w == b"\r\n\r\n").map_or(k, |i| i + 4 - old)
+        };
+        let (k, _) = sock::recv(self.fd, &mut b[..take], false)?;
+        self.ans.extend_from_slice(&b[..k]);
+        Ok(k)
+    }
     /// Finish the connection as far as possible right now.
     fn go(&mut self) {
         if self.st == St::Connecting {
@@ -206,11 +224,9 @@ impl S {
         }
         while let St::Asking(n) = self.st {
             if n < self.req.len() { match sock::send(self.fd, &self.req[n..]) { Ok(k) => { self.st = St::Asking(n + k); continue; } Err(EAGAIN) => return, Err(e) => { self.st = St::Dead(e); return; } } }
-            // the answer ends with an empty line; not a byte more may be taken
-            let mut b = [0u8; 1];
-            match sock::recv(self.fd, &mut b, false).map(|r| r.0) {
-                Ok(1) => { self.ans.push(b[0]); if self.ans.ends_with(b"\r\n\r\n") { self.st = if self.ans.get(9..12) == Some(b"200") { St::Open } else { St::Dead(111) }; } else if self.ans.len() > 8192 { self.st = St::Dead(111); } }
-                Ok(_) => self.st = St::Dead(104),
+            match self.answer() {
+                Ok(0) => self.st = St::Dead(104),
+                Ok(_) => { if self.ans.ends_with(b"\r\n\r\n") { self.st = if self.ans.get(9..12) == Some(b"200") { St::Open } else { St::Dead(111) }; } else if self.ans.len() > HEADER { self.st = St::Dead(111); } }
                 Err(EAGAIN) => return,
                 Err(e) => self.st = St::Dead(e),
             }
@@ -220,6 +236,25 @@ impl S {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn proxy_answer() {
+        use std::{io::{Read, Write}, net::{TcpListener, TcpStream}};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let reply = b"HTTP/1.1 200 OK\r\n\r\n";
+        for left in 1..=4 {
+            let mut app = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (mut proxy, _) = l.accept().unwrap();
+            let (old, rest) = reply.split_at(reply.len() - left);
+            proxy.write_all(&[rest, b"hello"].concat()).unwrap();
+            drop(proxy);
+            let mut s = S { fd: crate::serve::raw(&app), udp: false, st: St::Asking(0), to: (SELF, 80), req: vec![], ans: old.to_vec(), at: None, share: false, mail: VecDeque::new(), out: false };
+            s.go();
+            assert_eq!((s.st, s.ans.as_slice()), (St::Open, reply.as_slice()));
+            let mut data = [0; 5];
+            app.read_exact(&mut data).unwrap();
+            assert_eq!(&data, b"hello");
+        }
+    }
     #[test]
     fn whose_address() {
         let own = Some([127, 0, 0, 53]);
