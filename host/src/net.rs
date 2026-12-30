@@ -25,7 +25,7 @@ type Answers = std::sync::Arc<std::sync::Mutex<HashMap<String, Option<Vec<Vec<u8
 /// With a proxy, names stay names: each one gets an address of its own from
 /// 198.18.0.0/15, and the proxy is asked for the name behind it.
 #[derive(Default)]
-pub struct Net { /* something has come from within the device */ pub rang: bool, pub on: bool, pub proxy: Option<(String, u16)>, s: Vec<Option<S>>, names: Vec<String>, dns: Answers, /* the name server on this computer */ asks: Option<[u8; 4]>, /* the last traffic */ at: Option<std::time::Instant>, /* bytes and packets that came, bytes and packets that went */ pub count: [u64; 4] }
+pub struct Net { /* something has come from within the device */ pub rang: bool, pub on: bool, pub proxy: Option<(String, u16)>, s: Vec<Option<S>>, names: Vec<Box<str>>, by_name: Vec<usize>, dns: Answers, /* the name server on this computer */ asks: Option<[u8; 4]>, /* the last traffic */ at: Option<std::time::Instant>, /* bytes and packets that came, bytes and packets that went */ pub count: [u64; 4] }
 impl Net {
     pub fn new(on: bool, proxy: Option<String>) -> Net {
         let proxy = proxy.and_then(|p| { let p = p.trim_start_matches("http://").trim_end_matches('/'); let (h, n) = p.rsplit_once(':')?; Some((h.rsplit('@').next()?.to_string(), n.parse().ok()?)) });
@@ -35,12 +35,19 @@ impl Net {
         if h == "localhost" { return Ok(vec![SELF.into()]); }
         if !self.on { return Err(2); }
         if let Some([a, b, c, d]) = back(h) {
-            if self.proxy.is_some() { return self.names.get(((c as usize) << 8 | d as usize).wrapping_sub(1)).filter(|_| (a, b) == (198, 18)).map(|n| vec![n.clone().into_bytes()]).ok_or(2); }
+            if self.proxy.is_some() { return self.names.get(((c as usize) << 8 | d as usize).wrapping_sub(1)).filter(|_| (a, b) == (198, 18)).map(|n| vec![n.as_bytes().to_vec()]).ok_or(2); }
             // (nobody outside knows this network)
             if [a, b, c] == WLAN[..3] { return Err(2); }
         }
         self.busy();
-        if self.proxy.is_some() { let i = self.names.iter().position(|n| n == h).unwrap_or_else(|| { self.names.push(h.into()); self.names.len() - 1 }) + 1; return Ok(vec![vec![198, 18, (i >> 8) as u8, i as u8]]); }
+        if self.proxy.is_some() {
+            // Addresses stay in the order they were given out. Only their numbers are sorted by name.
+            let i = match self.by_name.binary_search_by_key(&h, |&i| self.names[i].as_ref()) {
+                Ok(p) => self.by_name[p],
+                Err(p) => { let i = self.names.len(); self.names.push(h.into()); self.by_name.insert(p, i); i }
+            } + 1;
+            return Ok(vec![vec![198, 18, (i >> 8) as u8, i as u8]]);
+        }
         sock::answers();
         let mut d = self.dns.lock().unwrap();
         match d.get(h) {
@@ -82,7 +89,7 @@ impl Net {
         if here(ip) { if !self.s(h)?.udp { return Err(111); } self.known(h)?; let s = self.s(h)?; s.part(); (s.to, s.st) = ((ip, port), St::Open); return Ok(()); }
         // without the internet it is as on a phone in the airplane: there are sockets, and nothing can be reached
         if !self.on { return Err(101); }
-        let name = if ip[..2] == [198, 18] { self.names.get(((ip[2] as usize) << 8 | ip[3] as usize).wrapping_sub(1)).cloned() } else { None };
+        let name = if ip[..2] == [198, 18] { self.names.get(((ip[2] as usize) << 8 | ip[3] as usize).wrapping_sub(1)).map(|n| n.to_string()) } else { None };
         let proxy = self.proxy.clone();
         self.busy();
         if self.s(h)?.udp { self.known(h)?; }
@@ -231,6 +238,11 @@ mod tests {
         let mut n = Net::new(true, Some("127.0.0.1:9".into()));
         let ip = n.resolve("example.org").unwrap()[0].clone();
         assert_eq!(n.resolve(&format!("{}.{}.{}.{}.in-addr.arpa", ip[3], ip[2], ip[1], ip[0])), Ok(vec![b"example.org".to_vec()]));
+        // A name keeps its address even when others sort before it.
+        for i in 2u16..=260 { assert_eq!(n.resolve(&format!("{}.example.org", 260 - i)).unwrap()[0], [198, 18, (i >> 8) as u8, i as u8]); }
+        assert_eq!(n.resolve("example.org").unwrap()[0], ip);
+        assert_eq!(n.resolve("4.example.org").unwrap()[0], [198, 18, 1, 0]);
+        assert_eq!(n.resolve("0.1.18.198.in-addr.arpa").unwrap()[0], b"4.example.org");
         for n in sock::resolve("1.0.0.127.in-addr.arpa") { assert!(!n.is_empty() && !n.contains(&0)); }
         // offline there is none
         assert_eq!(Net::new(false, None).servers(), "");
