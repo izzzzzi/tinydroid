@@ -8,6 +8,7 @@ import android.content.pm.ParceledListSlice;
 import android.os.*;
 import android.util.Log;
 import java.io.File;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 
 /**
@@ -22,7 +23,8 @@ public abstract class Jobs extends IJobScheduler.Stub {
     private static final int SOON = 30;
     static final class Job {
         JobInfo i; long from, until; int fails;
-        final ArrayList<JobWorkItem> work = new ArrayList<>(), given = new ArrayList<>();
+        final ArrayDeque<JobWorkItem> work = new ArrayDeque<>(1);
+        final ArrayList<JobWorkItem> given = new ArrayList<>();
         /** while it runs */
         Run run;
         /** For one that waits until something changes: who looks, what has changed, since when and when last */
@@ -53,8 +55,8 @@ public abstract class Jobs extends IJobScheduler.Stub {
             public JobWorkItem dequeueWork(int id) {
                 synchronized (j) {
                     if (over) return null;
-                    if (j.work.isEmpty()) { if (j.given.isEmpty()) h.post(() -> end(Run.this, false)); return null; }
-                    JobWorkItem w = j.work.remove(0);
+                    JobWorkItem w = j.work.pollFirst();
+                    if (w == null) { if (j.given.isEmpty()) h.post(() -> end(Run.this, false)); return null; }
                     j.given.add(w);
                     return w;
                 }
@@ -164,7 +166,7 @@ public abstract class Jobs extends IJobScheduler.Stub {
         if (j.run == r) j.run = null;
         if (!l.contains(j)) { wake(0); return; }
         long t = now();
-        synchronized (j) { j.work.addAll(0, j.given); j.given.clear(); }
+        synchronized (j) { for (int k = j.given.size() - 1; k >= 0; k--) j.work.addFirst(j.given.get(k)); j.given.clear(); }
         if (again) {
             JobInfo i = j.i;
             long d = i.getInitialBackoffMillis();
