@@ -139,8 +139,10 @@ class Platform {
             android.os.PersistableBundle b = new android.os.PersistableBundle(); b.putString("k", "v");
             j.schedule(new JobInfo.Builder(21, g).setOverrideDeadline(0).setExtras(b).build());
             eq(Active.said.poll(5, java.util.concurrent.TimeUnit.SECONDS), "start 21 v");
-            j.enqueue(new JobInfo.Builder(22, g).setOverrideDeadline(0).build(), new JobWorkItem(new Intent("one"))); j.enqueue(new JobInfo.Builder(22, g).setOverrideDeadline(0).build(), new JobWorkItem(new Intent("two")));
-            eq(Active.said.poll(5, java.util.concurrent.TimeUnit.SECONDS), "start 22 null"); eq(Active.said.poll(5, java.util.concurrent.TimeUnit.SECONDS), "work one"); eq(Active.said.poll(5, java.util.concurrent.TimeUnit.SECONDS), "work two");
+            JobInfo job = new JobInfo.Builder(22, g).setMinimumLatency(200).build();
+            for (int k = 0; k < 32; k++) eq(j.enqueue(job, new JobWorkItem(new Intent("item " + k))), JobScheduler.RESULT_SUCCESS);
+            eq(Active.said.poll(5, java.util.concurrent.TimeUnit.SECONDS), "start 22 null");
+            for (int k = 0; k < 32; k++) eq(Active.said.poll(5, java.util.concurrent.TimeUnit.SECONDS), "work item " + k);
             for (int k = 0; k < 100 && !j.getAllPendingJobs().isEmpty(); k++) Thread.sleep(20);
             eq(j.getAllPendingJobs().size(), 0);
         });

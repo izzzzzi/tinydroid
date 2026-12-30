@@ -321,7 +321,7 @@ When several activities take an intent equally well, `Pm.resolveIntent` answers 
 
 ### Work for later, accounts, permissions
 
-- `Jobs.java` runs jobs of `JobScheduler` while their app is open. Unfinished ones are written down and go on when it is opened again. Nothing runs in the background. The same holds for alarms and for `Sync.java`, which wakes the `SyncAdapter` of an app.
+- `Jobs.java` runs jobs of `JobScheduler` while their app is open. When a job runs again, unfinished work goes back to the front of its queue in the order it was handed out. On leaving the app, `Jobs.save` skips jobs with queued or outstanding work, clip data, transient extras or content URI triggers. Other unfinished jobs can resume when the app opens again. Nothing runs in the background. The same holds for alarms and for `Sync.java`, which wakes the `SyncAdapter` of an app.
 - `Accounts.java` is the account manager. It has the accounts that apps make themselves, in `data/system/app-accounts`. That file is sealed on Windows and hidden from apps (`host/src/vault.rs`).
 - Permissions are asked for once for each group (`Ask.java`). After two refusals nobody asks again; the page of the app in the settings changes them. What is granted is in `data/system/grants`. The camera and the telephone do not exist, so these are refused without a question.
 - The app runs in the same process as the services. Permissions are checked by the providers (`Table.need`); they do not protect files against an app that opens their path itself. Tinydroid is not a sandbox for malware. See "What an app can reach".
