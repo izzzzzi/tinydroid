@@ -250,17 +250,21 @@ impl Para<'_> {
                 if i + 1 != next { continue; }
                 if p.cut || next == p.to {
                     let mut done = false;
+                    let mut soft = self.full != 0;
                     while line > max && !done {
                         if let Some((at, l, s, _)) = word.take() { v.push(Line { end: at, width: l as f32, edit: None }); line -= s; sum -= s; }
                         else {
                             // one word is longer than the line: as many characters as there is room for
                             let from = v.last().map_or(0, |l| l.end);
-                            // or up to a soft hyphen: other cuts are not for this way
-                            if self.full != 0 {
-                                let mut x: Vec<f64> = vec![0.];
-                                for k in from..=i { x.push(x[k - from] + self.adv[k] as f64); }
+                            // Only soft hyphens count here. Once none are left, no shorter tail of the word can have one.
+                            let within = if soft { cuts(&self.t[from..=i], 0) } else { vec![] };
+                            soft = !within.is_empty();
+                            if soft {
+                                let mut x = Vec::with_capacity(i + 1 - from);
+                                let mut reach = 0.;
+                                for &a in &self.adv[from..=i] { x.push(reach); reach += a as f64; }
                                 let of = |k: usize| self.parts.iter().rev().find(|p| p.from < k).map_or(0., |p| p.hyphen as f64);
-                                if let Some((k, e)) = cuts(&self.t[from..=i], 0).into_iter().rev().find(|c| x[c.0] + if c.1.end == 0 { 0. } else { of(from + c.0) } <= max) {
+                                if let Some((k, e)) = within.into_iter().rev().find(|c| x[c.0] + if c.1.end == 0 { 0. } else { of(from + c.0) } <= max) {
                                     v.push(Line { end: from + k, width: (x[k] + if e.end == 0 { 0. } else { of(from + k) }) as f32, edit: Some(e) });
                                     line -= x[k]; sum -= x[k];
                                     max = (self.width)(v.len()) as f64;
@@ -391,6 +395,16 @@ mod tests {
         let p = Para { t: &t, adv: &adv, parts: &[Part { from: 0, to: t.len(), cut: true, size: 1., rules: 0, hyphen: 1., lang: 1 }], width: &|_| chars as f32, min: chars as f32, tab: &|x| (x / 4.).floor() * 4. + 4., rules: &|_| r, books: Default::default(), full, just: false };
         let mut a = 0;
         p.lines(plan).iter().map(|l| { let s = String::from_utf16_lossy(&t[a..l.end]) + if l.edit.is_some() { "=" } else { "" }; a = l.end; s }).collect()
+    }
+    #[test]
+    fn long_word() {
+        assert_eq!(lines_cut("\u{ad}abcdef", 4, 0, "line", 1), ["\u{ad}abcd", "ef"]);
+        let s = format!("a {} ab\u{ad}cdef", "word".repeat(4096));
+        let v = lines_cut(&s, 4, 0, "line", 1);
+        assert_eq!(v.len(), 4099);
+        assert_eq!(v[0], "a ");
+        assert!(v[1..4096].iter().all(|l| l == "word"));
+        assert_eq!(v[4096..], ["word ", "ab\u{ad}=", "cdef"]);
     }
     #[test]
     fn paragraphs() {

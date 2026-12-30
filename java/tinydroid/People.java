@@ -289,7 +289,16 @@ public final class People extends Table {
     /** Pictures that no row knows any more */
     private void sweep(SQLiteDatabase d) {
         String[] l = FACES.list();
-        if (l != null) for (String n : l) if (one(d, "SELECT 1 FROM data WHERE data14=? AND mimetype='" + PHOTO + "'", n) == null) new File(FACES, n).delete();
+        if (l == null || l.length == 0) return;
+        HashSet<String> gone = new HashSet<>();
+        int longest = 0;
+        for (String n : l) { gone.add(n); longest = Math.max(longest, n.length()); }
+        // An app's data14 can be too big for a cursor window. A name takes at most three UTF-8 bytes per Java char.
+        try (Cursor c = d.rawQuery("SELECT data14 FROM data WHERE mimetype='" + PHOTO + "' AND typeof(data14)='text' AND octet_length(data14)<=" + 3 * longest, null)) {
+            while (c.moveToNext()) gone.remove(c.getString(0));
+            if (!c.isAfterLast()) return;
+        }
+        for (String n : gone) new File(FACES, n).delete();
     }
     private void only(SQLiteDatabase d, long id, ContentValues v) {
         Integer s = v.getAsInteger("is_super_primary"), p = v.getAsInteger("is_primary");
