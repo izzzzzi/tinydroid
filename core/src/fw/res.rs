@@ -4,6 +4,7 @@ use crate::dex::{rd16, rd32, rd8};
 use crate::mem;
 use crate::vm::*;
 use crate::zip::Zip;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 pub const T_NULL: u8 = 0;
@@ -212,7 +213,34 @@ impl Config {
 // ---- tables ----
 struct TypeChunk { off: u32, cfg: Config }
 pub struct Type { spec: u32, chunks: Vec<TypeChunk> }
-pub struct Package { pub id: u8, pub name: String, pub types: Pool, pub keys: Pool, pub typ: Vec<Type>, pub libs: Vec<(u8, String)> }
+pub struct Package { pub id: u8, pub name: String, pub types: Pool, pub keys: Pool, pub typ: Vec<Type>, pub libs: Vec<(u8, String)>, names: RefCell<Names> }
+/// One word per key already read. The top byte checks the name, the other three hold the first type and entry seen for it.
+/// The package number can be different in another set of APKs.
+#[derive(Default)]
+struct Names { scanned: u32, ids: Vec<u32> }
+impl Names {
+    fn find(&mut self, keys: &Pool, name: &str) -> Option<u32> {
+        if !keys.utf8 || !(256..=65536).contains(&keys.n) { return keys.find(name); }
+        // Wait until the app has passed over as many keys as two full scans.
+        if self.scanned < 2 * keys.n {
+            let k = keys.find(name);
+            self.scanned += k.unwrap_or(keys.n);
+            return k;
+        }
+        let hash = |s: &[u8]| crate::dex::hash_bytes(s) << 24;
+        let h = hash(name.as_bytes());
+        for (i, &v) in self.ids.iter().enumerate() {
+            if v & 0xff00_0000 == h && keys.eq(i as u32, name) { return Some(i as u32); }
+        }
+        if self.ids.is_empty() { self.ids.reserve_exact(keys.n as usize); }
+        for i in self.ids.len() as u32..keys.n {
+            let b = keys.raw8(i).unwrap();
+            self.ids.push(hash(b));
+            if b == name.as_bytes() { return Some(i); }
+        }
+        None
+    }
+}
 /// One APK: its zip directory and its resource table.
 pub struct Apk { pub zip: Rc<Zip>, pub d: &'static [u8], pub pool: Pool, pub pkgs: Vec<Package>, pub path: String, pub flags: u32 }
 
@@ -265,7 +293,7 @@ impl Apk {
         let hs = rd16(d, p + 2) as usize;
         let name: Vec<u16> = (0..128).map(|i| rd16(d, p + 12 + i * 2)).take_while(|c| *c != 0).collect();
         let (ts, ks) = (rd32(d, p + 268) as usize, rd32(d, p + 276) as usize);
-        let mut k = Package { id: rd32(d, p + 8) as u8, name: String::from_utf16_lossy(&name), types: Pool::new(&d[p + ts..]), keys: Pool::new(&d[p + ks..]), typ: vec![], libs: vec![] };
+        let mut k = Package { id: rd32(d, p + 8) as u8, name: String::from_utf16_lossy(&name), types: Pool::new(&d[p + ts..]), keys: Pool::new(&d[p + ks..]), typ: vec![], libs: vec![], names: RefCell::default() };
         let mut o = p + hs;
         while o + 8 <= p + sz {
             let (t, cs) = (rd16(d, o), rd32(d, o + 4) as usize);
@@ -460,16 +488,24 @@ impl Assets {
     pub fn ident(&self, name: &str, ty: &str, pkg: &str) -> u32 {
         for a in &self.apks { for p in &a.pkgs {
             if p.name != pkg { continue; }
-            let k = match p.keys.find(name) { Some(k) => k, None => continue };
-            let types: Vec<u32> = if ty.is_empty() { (0..p.types.n).collect() } else { p.types.find(ty).into_iter().collect() };
+            let mut names = p.names.borrow_mut();
+            let k = match names.find(&p.keys, name) { Some(k) => k, None => continue };
+            let found = names.ids.get(k as usize).copied().unwrap_or(0) & 0xff_ffff;
+            let types = if ty.is_empty() { 0..p.types.n } else if let Some(t) = p.types.find(ty) { t..t + 1 } else { continue };
             for t in types {
+                if found >> 16 == t + 1 { return (self.assigned(p) as u32) << 24 | found; }
                 let tt = match p.typ.get(t as usize) { Some(t) => t, None => continue };
                 for c in &tt.chunks {
                     let n = rd32(a.d, c.off as usize + 12);
                     let sparse = a.d[c.off as usize + 9] & 1 != 0;
                     for i in 0..n {
                         let e = if sparse { rd16(a.d, c.off as usize + rd16(a.d, c.off as usize + 2) as usize + i as usize * 4) as u32 } else { i };
-                        if let Some(o) = a.entry(c.off as usize, e) { let kk = if rd16(a.d, o + 2) & 8 != 0 { rd16(a.d, o) as u32 } else { rd32(a.d, o + 4) }; if kk == k { return (self.assigned(p) as u32) << 24 | (t + 1) << 16 | e; } }
+                        if let Some(o) = a.entry(c.off as usize, e) {
+                            let kk = if rd16(a.d, o + 2) & 8 != 0 { rd16(a.d, o) as u32 } else { rd32(a.d, o + 4) };
+                            let id = (t + 1) << 16 | e;
+                            if let Some(v) = names.ids.get_mut(kk as usize) { if *v & 0xff_ffff == 0 && e <= 0xffff { *v |= id; } }
+                            if kk == k { return (self.assigned(p) as u32) << 24 | id; }
+                        }
                     }
                 }
             }
@@ -627,6 +663,22 @@ mod tests {
             for (i, a) in have.iter().enumerate() { assert!(a.matches(&want), "{a:?} for {want:?}"); for b in &have[i + 1..] { assert!(a.better(b, &want) && !b.better(a, &want), "{a:?} before {b:?} for {want:?}"); } }
         }
         assert!(!c(b"zh", b"CN", any).matches(&c(b"zh", b"MO", any)) && c(&super::FILIPINO[0], no, any).matches(&c(b"tl", b"PH", any)));
+    }
+    /// A name can stand for several resources. Needs a system image: TINYDROID_SYS=<image>
+    #[test]
+    fn identifiers() {
+        let Ok(p) = std::env::var("TINYDROID_SYS") else { return };
+        let d = std::fs::read(p + "/system/framework/framework-res.apk").unwrap().leak();
+        let apk = std::rc::Rc::new(super::Apk::made(d, false, "framework-res.apk", 1).unwrap());
+        let mut a = super::Assets::default();
+        a.set_apks(vec![apk.clone()]);
+        let title = |ty| a.ident("title", ty, "android");
+        let (attr, id) = (title("attr"), title("id"));
+        assert_ne!(attr, 0); assert_ne!(id, 0); assert_ne!(attr, id);
+        assert!(apk.pkgs[0].names.borrow().ids.is_empty());
+        for _ in 0..3 { assert_eq!(a.ident("no_such_key", "id", "android"), 0); }
+        assert_eq!((title("id"), title("attr"), title("")), (id, attr, attr));
+        assert_eq!(apk.pkgs[0].names.borrow().ids.len(), apk.pkgs[0].keys.n as usize);
     }
     /// Android's own words in other languages. Needs a system image: TINYDROID_SYS=<image>
     #[test]
