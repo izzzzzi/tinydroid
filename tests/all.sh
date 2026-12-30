@@ -42,4 +42,5 @@ want fuzz && run fuzz env O=$O/fuzz bash tests/fuzz.sh $F $N
 want gc && run gc env O=$O/gc GC=24 bash tests/fuzz.sh $((F + 100000)) 3
 wait
 grep -hE -A3 '^(FAILED|BAD|seed )|: FAILED|^test .*FAILED|panicked' $O/*.log | cut -c1-240 | head -60
+if [ "$*" = window ]; then python3 tests/tenwh/linux.py || exit 1; fi
 [ ! -f $O/wrong ]
