@@ -128,7 +128,12 @@ impl Net {
     pub fn recv(&mut self, h: i32, b: &mut [u8], peek: bool) -> Result<(usize, Option<(Vec<u8>, u16)>), i32> {
         let asks = self.asks;
         let s = self.s(h)?;
-        if let Some((from, d)) = if peek { s.mail.front().cloned() } else { s.mail.pop_front() } { let n = d.len().min(b.len()); b[..n].copy_from_slice(&d[..n]); return Ok((n, Some((seen(from.0), from.1)))); }
+        if let Some((from, d)) = s.mail.front() {
+            let n = d.len().min(b.len()); b[..n].copy_from_slice(&d[..n]);
+            let from = (seen(from.0), from.1);
+            if !peek { s.mail.pop_front(); }
+            return Ok((n, Some(from)));
+        }
         s.go();
         if !s.udp { match s.st { St::Open => {} St::Dead(e) => return Err(e), St::New => return Err(107), _ => return Err(EAGAIN) } }
         let (n, a) = sock::recv(s.fd, b, peek)?;
@@ -235,5 +240,20 @@ mod tests {
         // offline there is none
         assert_eq!(Net::new(false, None).servers(), "");
         for a in Net::new(true, None).servers().split(',').filter(|a| !a.is_empty()) { assert!(!a.starts_with("127.") && a.parse::<std::net::Ipv4Addr>().is_ok(), "{a}"); }
+    }
+    #[test]
+    fn peek_datagram() {
+        let mut n = Net::default();
+        let mail = VecDeque::from([((SELF, 11), b"abc".to_vec()), ((SELF, 12), vec![])]);
+        n.s.push(Some(S { fd: !0, udp: true, st: St::New, to: ([0; 4], 0), req: vec![], ans: vec![], at: None, share: false, mail, out: false }));
+        let mut b = [0; 3];
+        for _ in 0..2 {
+            assert_eq!(n.recv(0, &mut b[..1], true), Ok((1, Some((SELF.to_vec(), 11)))));
+            assert_eq!(b, [b'a', 0, 0]);
+        }
+        assert_eq!(n.recv(0, &mut b[..2], false), Ok((2, Some((SELF.to_vec(), 11)))));
+        assert_eq!(&b[..2], b"ab");
+        for peek in [true, false] { assert_eq!(n.recv(0, &mut b, peek), Ok((0, Some((SELF.to_vec(), 12))))); }
+        assert!(n.s(0).unwrap().mail.is_empty());
     }
 }
