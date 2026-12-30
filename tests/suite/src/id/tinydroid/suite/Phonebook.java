@@ -157,6 +157,9 @@ class Phonebook {
             CountDownLatch end = new CountDownLatch(1); Thread other = new Thread(() -> { while (end.getCount() > 0) r.update(Data.CONTENT_URI, of(Data.IS_PRIMARY, true), Data.MIMETYPE + "=?", new String[] { Photo.CONTENT_ITEM_TYPE }); }); other.start();
             for (int k = 0; k < 6; k++) { String old = big; try (OutputStream w = r.openAssetFileDescriptor(Uri.withAppendedPath(ContentUris.withAppendedId(RawContacts.CONTENT_URI, raw), RawContacts.DisplayPhoto.CONTENT_DIRECTORY), "rw").createOutputStream()) { w.write(p.toByteArray()); } for (int i = 0; i < 200 && big.equals(old); i++) { Thread.sleep(10); big = all(s, Contacts.CONTENT_URI, "photo_uri", null, null); } eq(big.equals(old), false); r.openInputStream(Uri.parse(big)).close(); }
             end.countDown(); other.join();
+            // A picture stays until the last row that names it goes.
+            Uri file = Uri.parse(big), also = r.insert(Data.CONTENT_URI, of(Data.RAW_CONTACT_ID, raw, Data.MIMETYPE, Photo.CONTENT_ITEM_TYPE, Photo.PHOTO_FILE_ID, file.getLastPathSegment()));
+            eq(r.delete(also, null, null), 1); r.openInputStream(file).close();
             // an activity from long ago lets the framework look after its cursor
             for (Uri u : new Uri[] { Contacts.CONTENT_URI, MediaStore.Audio.Media.INTERNAL_CONTENT_URI, MediaStore.Files.getContentUri("external") }) { Cursor c = r.query(u, null, null, null, null); int n = c.getCount(); c.deactivate(); eq(c.requery(), true); eq(c.getCount(), n); eq(c.moveToFirst(), n > 0); if (n > 0) eq(c.getString(c.getColumnIndexOrThrow("_id")) != null, true); c.close(); eq(c.requery(), false); }
             eq(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ALARM).build().getVolumeControlStream(), android.media.AudioManager.STREAM_ALARM);
@@ -177,6 +180,7 @@ class Phonebook {
             try (Cursor c = r.query(Data.CONTENT_URI, new String[] { "data1" }, Data.MIMETYPE + "=?", new String[] { Note.CONTENT_ITEM_TYPE }, "_id")) { int n = 0; while (c.moveToNext()) eq(c.getString(0).startsWith(n++ + "x"), true); eq(n, 800); }
             // the one of an account waits for it, the other one is gone
             eq(r.delete(ContentUris.withAppendedId(Contacts.CONTENT_URI, id), null, null), 1); eq(all(s, Contacts.CONTENT_URI, "_id", null, null), ""); eq(all(s, RawContacts.CONTENT_URI, "_id deleted contact_id", null, null), two + ",1,null"); eq(all(s, Data.CONTENT_URI, "count(*)", null, null), "0");
+            try (InputStream i = r.openInputStream(file)) { throw new AssertionError("opened a deleted picture"); } catch (FileNotFoundException e) { }
             eq(r.delete(RawContacts.CONTENT_URI.buildUpon().appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true").build(), null, null), 1); eq(all(s, RawContacts.CONTENT_URI, "_id", null, null), "");
         });
         s.test("calendar", () -> {
